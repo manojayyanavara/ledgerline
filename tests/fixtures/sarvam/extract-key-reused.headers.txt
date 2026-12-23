@@ -1,0 +1,15 @@
+HTTP/2 409 
+date: Tue, 22 Dec 2026 17:38:08 GMT
+content-type: application/problem+json
+content-length: 406
+cache-control: no-store, no-cache, must-revalidate
+expires: 0
+permissions-policy: geolocation=(), camera=(), microphone=(), payment=()
+pragma: no-cache
+referrer-policy: strict-origin-when-cross-origin
+x-request-id: 956c0da4-0c40-4ffe-b92b-4b1baaccfae3
+strict-transport-security: max-age=31536000; includeSubDomains
+content-security-policy: default-src 'none'; frame-ancestors 'none'
+x-content-type-options: nosniff
+x-frame-options: DENY
+

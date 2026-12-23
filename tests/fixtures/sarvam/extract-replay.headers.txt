@@ -1,0 +1,16 @@
+HTTP/2 201 
+date: Tue, 22 Dec 2026 17:38:00 GMT
+content-type: application/json
+content-length: 160
+cache-control: no-store, no-cache, must-revalidate
+expires: 0
+link: </doc-ai/schemas/PublicStartJobResponse.json>; rel="describedBy"
+permissions-policy: geolocation=(), camera=(), microphone=(), payment=()
+pragma: no-cache
+referrer-policy: strict-origin-when-cross-origin
+x-request-id: 1e490176-cd96-4a8a-b243-d55d84b65682
+strict-transport-security: max-age=31536000; includeSubDomains
+content-security-policy: default-src 'none'; frame-ancestors 'none'
+x-content-type-options: nosniff
+x-frame-options: DENY
+
