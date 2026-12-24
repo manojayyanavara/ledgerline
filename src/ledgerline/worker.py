@@ -9,6 +9,8 @@ The order of steps is what makes a crash safe:
 5. Save the raw results to storage.
 6. In one transaction, close the task and record the real cost.
 
+Once all of a document's tasks are done, results.py combines and checks them.
+
 After a crash, another worker claims the task and finds the open attempt. With a job
 ID it goes on from step 4. Without one it repeats step 2 with the same key, which
 returns the original job if there was one.
@@ -30,7 +32,7 @@ import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
 from pypdf import PdfWriter
 
-from ledgerline import attempts, queue, rate_limit, sarvam
+from ledgerline import attempts, queue, rate_limit, results, sarvam
 from ledgerline.attempts import Attempt, BudgetReached
 from ledgerline.queue import Task
 from ledgerline.sarvam import JobRequest, JobStatus, SarvamClient
@@ -93,12 +95,15 @@ class Worker:
         """Handle one task. False means there is nothing to do right now."""
         task = queue.claim(self._conn, self.id, self._config.lease)
         if task is None:
+            results.finish_ready(self._conn, self._store)
             return False
         try:
-            return self._handle(task)
+            worked = self._handle(task)
         except queue.LeaseLost:
             self._log(task, "lost the lease; leaving the task to its new owner")
             return True
+        results.finish_ready(self._conn, self._store)
+        return worked
 
     # --- what to do when something goes wrong ---
 
@@ -194,11 +199,11 @@ class Worker:
             attempt, job_id = self._submit(task, attempt)
 
         queue.set_progress(self._conn, task, "POLLING")
-        status, results = self._wait_for_job(task, job_id)
-        if results is None:
+        status, output = self._wait_for_job(task, job_id)
+        if output is None:
             self._job_failed(task, attempt, status)
         else:
-            self._save(task, attempt, status, results)
+            self._save(task, attempt, status, output)
 
     def _submit(self, task: Task, attempt: Attempt | None) -> tuple[Attempt, str]:
         request = self._build_request(task)
@@ -326,10 +331,10 @@ class Worker:
             )
         self._log(task, f"job failed, will try a new one: {reason}")
 
-    def _save(self, task: Task, attempt: Attempt, status: JobStatus, results: bytes) -> None:
-        uri = self._store.save_raw_output(attempt.id, results)
+    def _save(self, task: Task, attempt: Attempt, status: JobStatus, output: bytes) -> None:
+        uri = self._store.save_raw_output(attempt.id, output)
         partial = status.state == "partially_completed"
-        missing = sarvam.failed_pages(task.operation, results, _page_count(task)) if partial else []
+        missing = sarvam.failed_pages(task.operation, output, _page_count(task)) if partial else []
         if len(missing) == _page_count(task):
             if not status.pages_succeeded:  # nothing to keep, so run the whole task again
                 self._try_new_job(task, attempt, "every page failed", 0, uri)

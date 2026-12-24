@@ -170,7 +170,9 @@ def test_uploaded_file_runs_through_the_worker(api, db, store, sarvam):
 
     shown = api.get(f"/documents/{document}").json()
     assert {task["status"] for task in shown["tasks"]} == {"DONE"}
-    assert shown["status"] == "PROCESSING"  # until stitching and validation exist
+    # The fake gives each chunk the whole sample invoice, so the items add up wrong.
+    assert shown["status"] == "NEEDS_REVIEW"
+    assert [r["field"] for r in shown["results"][0]["open_reviews"]] == ["taxable_value"]
     assert float(shown["cost_credits"]) == sarvam.credits_charged == 45
 
 

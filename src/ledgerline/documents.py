@@ -145,6 +145,21 @@ class TaskSummary:
 
 
 @dataclass(frozen=True)
+class ReviewItem:
+    field: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Result:
+    operation: str
+    schema_version: str
+    validation_status: str
+    data: dict
+    open_reviews: list[ReviewItem]
+
+
+@dataclass(frozen=True)
 class DocumentSummary:
     id: UUID
     status: str
@@ -152,6 +167,7 @@ class DocumentSummary:
     page_count: int
     cost_credits: Decimal  # finished jobs only
     tasks: list[TaskSummary]
+    results: list[Result]  # once every task of an operation is done
 
 
 def get(conn: Connection, document_id: UUID) -> DocumentSummary | None:
@@ -176,4 +192,34 @@ def get(conn: Connection, document_id: UUID) -> DocumentSummary | None:
             """,
             (document_id,),
         ).fetchone()["cost"]
-    return DocumentSummary(**document, cost_credits=cost, tasks=[TaskSummary(**t) for t in tasks])
+        rows = cur.execute(
+            """
+            SELECT id, operation, schema_version, validation_status, result_json AS data
+            FROM extraction_result WHERE document_id = %s ORDER BY id
+            """,
+            (document_id,),
+        ).fetchall()
+        reviews = cur.execute(
+            """
+            SELECT extraction_result_id, field, reason FROM review_item
+            WHERE document_id = %s AND resolved_at IS NULL ORDER BY id
+            """,
+            (document_id,),
+        ).fetchall()
+    results = [
+        Result(
+            open_reviews=[
+                ReviewItem(r["field"], r["reason"])
+                for r in reviews
+                if r["extraction_result_id"] == row["id"]
+            ],
+            **{key: value for key, value in row.items() if key != "id"},
+        )
+        for row in rows
+    ]
+    return DocumentSummary(
+        **document,
+        cost_credits=cost,
+        tasks=[TaskSummary(**t) for t in tasks],
+        results=results,
+    )
