@@ -6,11 +6,15 @@ import pytest
 from fake_sarvam import FakeSarvam
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from testcontainers.community.minio import MinioContainer
 from testcontainers.community.postgres import PostgresContainer
 
 from ledgerline.migrate import migrate
+from ledgerline.storage import ObjectStore
 
-POSTGRES_IMAGE = "postgres:16.16-alpine"  # keep in step with compose.yaml
+# Keep in step with compose.yaml.
+POSTGRES_IMAGE = "postgres:16.16-alpine"
+MINIO_IMAGE = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
 
 
 @pytest.fixture(scope="session")
@@ -60,3 +64,18 @@ def db(database: str) -> Iterator[psycopg.Connection]:
 def sarvam() -> Iterator[FakeSarvam]:
     with FakeSarvam() as server:
         yield server
+
+
+@pytest.fixture(scope="session")
+def store() -> Iterator[ObjectStore]:
+    """A throwaway MinIO, separate from the one in compose.yaml."""
+    with MinioContainer(MINIO_IMAGE) as container:
+        config = container.get_config()
+        store = ObjectStore(
+            f"http://{config['endpoint']}",
+            config["access_key"],
+            config["secret_key"],
+            bucket="ledgerline",
+        )
+        store.create_bucket()
+        yield store
