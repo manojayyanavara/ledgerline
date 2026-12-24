@@ -13,7 +13,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from pypdf import PdfReader
 
-from ledgerline import sarvam
+from ledgerline import review, sarvam
 from ledgerline.storage import ObjectStore
 
 PROVIDER = "sarvam"
@@ -155,7 +155,10 @@ class Result:
     operation: str
     schema_version: str
     validation_status: str
-    data: dict
+    data: dict  # as extracted
+    confidence: dict
+    corrected_data: dict  # with any corrections from review
+    reviewed_by: str | None
     open_reviews: list[ReviewItem]
 
 
@@ -168,6 +171,29 @@ class DocumentSummary:
     cost_credits: Decimal  # finished jobs only
     tasks: list[TaskSummary]
     results: list[Result]  # once every task of an operation is done
+
+
+def _result(row: dict, items: list[dict]) -> Result:
+    result_id = row.pop("id")
+    own = [item for item in items if item["extraction_result_id"] == result_id]
+    corrections = {
+        item["field"]: item["resolved_value"] for item in own if item["resolved_value"] is not None
+    }
+    reviewers = [item["resolved_by"] for item in own if item["resolved_at"]]
+    return Result(
+        **row,
+        corrected_data=review.apply(row["data"], corrections),
+        reviewed_by=reviewers[-1] if reviewers else None,
+        open_reviews=[
+            ReviewItem(item["field"], item["reason"]) for item in own if not item["resolved_at"]
+        ],
+    )
+
+
+def file_of(conn: Connection, store: ObjectStore, document_id: UUID) -> bytes | None:
+    """The uploaded file, or None if there is no such document."""
+    row = conn.execute("SELECT file_uri FROM document WHERE id = %s", (document_id,)).fetchone()
+    return store.get(row[0]) if row else None
 
 
 def get(conn: Connection, document_id: UUID) -> DocumentSummary | None:
@@ -194,29 +220,20 @@ def get(conn: Connection, document_id: UUID) -> DocumentSummary | None:
         ).fetchone()["cost"]
         rows = cur.execute(
             """
-            SELECT id, operation, schema_version, validation_status, result_json AS data
+            SELECT id, operation, schema_version, validation_status, result_json AS data,
+                   confidence_json AS confidence
             FROM extraction_result WHERE document_id = %s ORDER BY id
             """,
             (document_id,),
         ).fetchall()
-        reviews = cur.execute(
+        items = cur.execute(
             """
-            SELECT extraction_result_id, field, reason FROM review_item
-            WHERE document_id = %s AND resolved_at IS NULL ORDER BY id
+            SELECT extraction_result_id, field, reason, resolved_by, resolved_value, resolved_at
+            FROM review_item WHERE document_id = %s ORDER BY id
             """,
             (document_id,),
         ).fetchall()
-    results = [
-        Result(
-            open_reviews=[
-                ReviewItem(r["field"], r["reason"])
-                for r in reviews
-                if r["extraction_result_id"] == row["id"]
-            ],
-            **{key: value for key, value in row.items() if key != "id"},
-        )
-        for row in rows
-    ]
+    results = [_result(row, items) for row in rows]
     return DocumentSummary(
         **document,
         cost_credits=cost,

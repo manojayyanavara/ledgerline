@@ -9,10 +9,19 @@ from typing import Annotated
 from uuid import UUID
 
 import psycopg
-from fastapi import Depends, FastAPI, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel
 
-from ledgerline import documents
+from ledgerline import documents, review
 from ledgerline.storage import ObjectStore
+
+
+class Approval(BaseModel):
+    reviewer: str
+    corrections: dict[str, object] = {}
+    operation: str = "extract_basic"
+    schema_version: str = "v1"
+    accept_anyway: bool = False
 
 
 def create_app(
@@ -63,5 +72,30 @@ def create_app(
         if document := documents.get(conn, document_id):
             return document
         raise HTTPException(404, "no such document")
+
+    @app.get("/documents/{document_id}/file")
+    def original(document_id: UUID, conn: Database) -> Response:
+        content = documents.file_of(conn, store, document_id)
+        if content is None:
+            raise HTTPException(404, "no such document")
+        return Response(content, media_type="application/pdf")
+
+    @app.get("/reviews")
+    def reviews(
+        conn: Database, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    ) -> list[review.Pending]:
+        return review.queue(conn, limit)
+
+    @app.post("/documents/{document_id}/approve")
+    def approve(document_id: UUID, approval: Approval, conn: Database) -> documents.DocumentSummary:
+        if documents.get(conn, document_id) is None:
+            raise HTTPException(404, "no such document")
+        try:
+            review.approve(conn, document_id, **approval.model_dump())
+        except review.NothingToReview as error:
+            raise HTTPException(409, str(error)) from error
+        except review.InvalidCorrection as error:
+            raise HTTPException(422, str(error)) from error
+        return documents.get(conn, document_id)
 
     return app
