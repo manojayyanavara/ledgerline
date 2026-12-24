@@ -84,13 +84,17 @@ def set_progress(conn: Connection, task: Task, status: Literal["SUBMITTED", "POL
     _update(conn, task, "status = %s", status)
 
 
-def release(conn: Connection, task: Task, delay: timedelta) -> None:
-    """Put the task back in the queue, to be claimed again after `delay`."""
+def release(conn: Connection, task: Task, delay: timedelta, *, count_attempt: bool = True) -> None:
+    """Put the task back in the queue, to be claimed again after `delay`.
+
+    Pass count_attempt=False if the task was not at fault, e.g. for a rate limit.
+    """
     _update(
         conn,
         task,
-        """status = 'PENDING', next_attempt_at = now() + %s,
-           lease_owner = NULL, lease_expires_at = NULL""",
+        f"""status = 'PENDING', next_attempt_at = now() + %s,
+            attempts = attempts - {0 if count_attempt else 1},
+            lease_owner = NULL, lease_expires_at = NULL""",
         delay,
     )
 
@@ -98,6 +102,26 @@ def release(conn: Connection, task: Task, delay: timedelta) -> None:
 def finish(conn: Connection, task: Task, status: Literal["DONE", "FAILED"]) -> None:
     """Close the task for good."""
     _update(conn, task, "status = %s, lease_owner = NULL, lease_expires_at = NULL", status)
+
+
+def add_child(conn: Connection, parent: Task, page_from: int, page_to: int) -> None:
+    """Queue some of the parent's pages again, because they failed in its job."""
+    conn.execute(
+        """
+        INSERT INTO chunk_task (document_id, parent_task_id, provider, operation,
+                                schema_version, page_from, page_to)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            parent.document_id,
+            parent.id,
+            parent.provider,
+            parent.operation,
+            parent.schema_version,
+            page_from,
+            page_to,
+        ),
+    )
 
 
 def _update(conn: Connection, task: Task, assignments: str, value: Any) -> None:

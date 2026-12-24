@@ -3,8 +3,9 @@
 The client never retries by itself. It raises one of three errors, and the worker
 decides what to do:
 
-- TryAgain: a temporary problem. After a submit, the job may exist even so, so
-  resend the same request with the same idempotency key. A new key could pay twice.
+- TryAgain (RateLimited is one kind): a temporary problem. After a submit, the job
+  may exist even so, so resend the same request with the same idempotency key.
+  A new key could pay twice.
 - RequestRejected: this request will never work, so give up on it.
 - AccountBlocked: bad API key or no credits. Nothing is wrong with the document;
   stop sending until a person fixes the account.
@@ -13,6 +14,7 @@ decides what to do:
 import hashlib
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -20,11 +22,20 @@ import httpx
 BASE_URL = "https://api.sarvam.ai"
 FINISHED = {"completed", "partially_completed", "failed", "rejected"}
 
-# Our operation names, as stored in chunk_task: (Sarvam's path, extra form fields).
+
+@dataclass(frozen=True)
+class Operation:
+    path: str  # Sarvam's name for it; rate limits apply per path
+    mode: str | None
+    needs_schema: bool
+    price_per_page: Decimal  # credits (1 credit = 1 rupee, before GST), as of Dec 22, 2026
+
+
+# Our operation names, as stored in chunk_task.
 OPERATIONS = {
-    "parse": ("parse", {}),
-    "extract_basic": ("extract", {"mode": "basic"}),
-    "extract_advanced": ("extract", {"mode": "advanced"}),
+    "parse": Operation("parse", None, False, Decimal("0.50")),
+    "extract_basic": Operation("extract", "basic", True, Decimal("1.00")),
+    "extract_advanced": Operation("extract", "advanced", True, Decimal("2.50")),
 }
 
 
@@ -38,6 +49,10 @@ class TryAgain(SarvamError):
     def __init__(self, code: str, message: str, retry_after: float | None = None):
         super().__init__(code, message)
         self.retry_after = retry_after  # seconds, if Sarvam said how long to wait
+
+
+class RateLimited(TryAgain):
+    pass
 
 
 class RequestRejected(SarvamError):
@@ -58,12 +73,13 @@ class JobRequest:
 
     @property
     def path(self) -> str:
-        return OPERATIONS[self.operation][0]
+        return OPERATIONS[self.operation].path
 
     @property
     def form(self) -> dict[str, str]:
-        form = {"language": self.language} | OPERATIONS[self.operation][1]
-        return form if self.schema is None else form | {"schema": self.schema}
+        mode = OPERATIONS[self.operation].mode
+        fields = {"language": self.language, "mode": mode, "schema": self.schema}
+        return {name: value for name, value in fields.items() if value is not None}
 
     @property
     def hash(self) -> str:
@@ -79,10 +95,15 @@ class JobStatus:
     pages_succeeded: int
     pages_failed: int
     error: str | None  # why the job failed
+    retryable: bool  # whether a new job might work
 
     @property
     def finished(self) -> bool:
         return self.state in FINISHED
+
+    @property
+    def failed(self) -> bool:
+        return self.state in ("failed", "rejected")
 
 
 class SarvamClient:
@@ -126,6 +147,7 @@ class SarvamClient:
             pages_succeeded=usage.get("pages_succeeded", 0),
             pages_failed=usage.get("pages_failed", 0),
             error="; ".join(f"{e.get('code')}: {e.get('message')}" for e in errors) or None,
+            retryable=bool(errors) and all(e.get("retryable") is True for e in errors),
         )
 
     def results(self, job_id: str) -> bytes:
@@ -153,6 +175,26 @@ class SarvamClient:
         return response.content, body
 
 
+def failed_pages(operation: str, results: bytes, page_count: int) -> list[int]:
+    """Which pages of a partly completed job failed, counting from 1.
+
+    Empty if the results do not say. No real partial result has been seen yet, so
+    the field names come from Sarvam's docs and the shape of a completed result.
+    """
+    documents = json.loads(results).get("documents") or [{}]
+    if operation == "parse":
+        pages = documents[0].get("pages") or []
+        done = {page.get("page_num") for page in pages if page.get("status") == "completed"}
+        failed = set(range(1, page_count + 1)) - done
+    else:
+        listed = documents[0].get("failed_pages") or []
+        failed = {page for page in listed if isinstance(page, int)}
+        if len(failed) != len(listed):  # not the plain page numbers we expect
+            return []
+    # A list naming every page, or pages we did not send, cannot be right.
+    return sorted(failed) if failed < set(range(1, page_count + 1)) else []
+
+
 def _field(body: dict, name: str) -> str:
     if not body.get(name):
         raise TryAgain("BAD_RESPONSE", f"reply has no {name}")
@@ -169,7 +211,9 @@ def _error(response: httpx.Response, body: dict) -> SarvamError:
 
     if http_status in (401, 402, 403) or code == "seat_budget_exhausted_error":
         return AccountBlocked(code, message)
-    if http_status in (408, 429) or http_status >= 500 or details.get("retryable") is True:
+    if http_status == 429:
+        return RateLimited(code, message, _retry_after(response))
+    if http_status == 408 or http_status >= 500 or details.get("retryable") is True:
         return TryAgain(code, message, _retry_after(response))
     return RequestRejected(code, message)
 

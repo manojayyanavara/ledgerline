@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,3 +25,17 @@ class Settings(BaseSettings):
             dbname=self.postgres_db,
             password=self.postgres_password.get_secret_value(),
         )
+
+
+class WorkerSettings(Settings):
+    sarvam_api_key: SecretStr
+    sarvam_base_url: str = "https://api.sarvam.ai"
+    sarvam_language: str = "hi-IN"
+
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_bucket: str = "ledgerline"
+    minio_root_user: str
+    minio_root_password: SecretStr
+
+    budget_cap_credits: Decimal = Decimal(100)  # over everything ever spent
+    worker_threads: int = 4

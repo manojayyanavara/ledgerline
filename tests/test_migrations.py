@@ -17,7 +17,7 @@ def add_attempt(db, task_id, key="key-1"):
 
 
 def test_migrate_applies_once(empty_database):
-    assert migrate(empty_database) == ["001_initial.sql"]
+    assert migrate(empty_database) == ["001_initial.sql", "002_rate_limit.sql"]
     assert migrate(empty_database) == []
 
 

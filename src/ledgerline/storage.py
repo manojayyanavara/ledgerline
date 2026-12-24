@@ -42,6 +42,13 @@ class ObjectStore:
         self._s3.put_object(Bucket=self._bucket, Key=key, Body=content, ContentType=content_type)
         return f"s3://{self._bucket}/{key}"
 
+    def find(self, key: str) -> bytes | None:
+        """The file's content, or None if there is no such file."""
+        try:
+            return self.get(f"s3://{self._bucket}/{key}")
+        except self._s3.exceptions.NoSuchKey:
+            return None
+
     def get(self, uri: str) -> bytes:
         bucket, _, key = uri.removeprefix("s3://").partition("/")
         return self._s3.get_object(Bucket=bucket, Key=key)["Body"].read()
