@@ -22,7 +22,10 @@ def main() -> None:
 
     if args.command == "migrate":
         applied = migrate(Settings().conninfo)
-        print("\n".join(f"applied {name}" for name in applied) or "database is up to date")
+        if applied:
+           print("\n".join(f"applied {name}" for name in applied))
+        else:
+            print("database is up to date")
     else:
         run_workers(WorkerSettings())
 

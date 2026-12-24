@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -241,6 +242,99 @@ def test_partial_result_without_page_numbers_is_not_accepted(
     assert tasks(db) == [("FAILED", 1)]
     assert paid(db) == [("PARTIAL", 2, 2)]
     assert "did not say which" in document(db)[1]
+
+
+def test_every_page_failing_starts_a_new_job(db, client, sarvam, make_worker, add_pdf):
+    add_task(db, add_pdf(3), 1, 3)
+    results, status = client.results, client.status
+
+    def all_failed(job_id):
+        return results(job_id).replace(b'"failed_pages": []', b'"failed_pages": [1, 2, 3]')
+
+    def nothing_succeeded(job_id):
+        real = status(job_id)
+        if real.finished:
+            return replace(real, state="partially_completed", pages_succeeded=0)
+        return real
+
+    client.results, client.status = all_failed, nothing_succeeded
+    make_worker().run_once()
+    assert tasks(db) == [("PENDING", 1)]
+    assert paid(db) == [("FAILED", 0, 0)]
+
+    client.results, client.status = results, status
+    make_worker().run_once()
+    assert tasks(db) == [("DONE", 2)]
+
+
+def test_list_naming_every_page_is_distrusted_if_some_succeeded(
+    db, client, sarvam, make_worker, add_pdf
+):
+    add_task(db, add_pdf(3), 1, 3)
+    sarvam.outcomes.append(Partial(failed_pages=(2,)))
+    results = client.results
+    client.results = lambda job_id: results(job_id).replace(
+        b'"failed_pages": [2]', b'"failed_pages": [1, 2, 3]'
+    )
+    make_worker().run_once()
+    assert tasks(db) == [("FAILED", 1)]
+    assert "did not say which" in document(db)[1]
+
+
+# --- crashes and long waits ---
+
+
+def test_long_wait_keeps_the_lease(database, db, make_worker, add_pdf):
+    add_task(db, add_pdf(1), 1, 1)
+    rate_limit.pause(db, "sarvam", "extract", timedelta(seconds=1.5))  # longer than the lease
+    done = threading.Event()
+    stolen = []
+
+    def keep_trying_to_steal():
+        with psycopg.connect(database, autocommit=True) as conn:
+            while not done.wait(0.05):
+                if task := queue.claim(conn, "other", timedelta(minutes=1)):
+                    stolen.append(task)
+
+    worker = make_worker(lease=timedelta(seconds=0.6))
+    claim, thief = queue.claim, threading.Thread(target=keep_trying_to_steal)
+
+    def claim_then_start_thief(*args):
+        task = claim(*args)
+        queue.claim = claim
+        thief.start()
+        return task
+
+    queue.claim = claim_then_start_thief  # so the thief cannot get there first
+    try:
+        worker.run_once()
+    finally:
+        queue.claim = claim
+        done.set()
+        thief.join()
+
+    assert not stolen
+    assert tasks(db) == [("DONE", 1)]
+
+
+def test_task_that_keeps_crashing_its_worker_is_given_up(db, sarvam, make_worker, add_pdf):
+    add_task(db, add_pdf(2), 1, 2)
+    for _ in range(5):  # claimed, then the worker dies
+        assert queue.claim(db, "crashed", timedelta(0))
+
+    make_worker().run_once()
+
+    assert sarvam.submit_requests == 0
+    assert tasks(db) == [("FAILED", 6)]
+    assert "claimed 6 times without finishing" in document(db)[1]
+
+
+def test_fifth_claim_after_crashes_still_runs(db, make_worker, add_pdf):
+    add_task(db, add_pdf(1), 1, 1)
+    for _ in range(4):
+        queue.claim(db, "crashed", timedelta(0))
+    make_worker().run_once()
+    assert tasks(db) == [("DONE", 5)]
 
 
 # --- budget ---

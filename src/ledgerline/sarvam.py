@@ -191,8 +191,8 @@ def failed_pages(operation: str, results: bytes, page_count: int) -> list[int]:
         failed = {page for page in listed if isinstance(page, int)}
         if len(failed) != len(listed):  # not the plain page numbers we expect
             return []
-    # A list naming every page, or pages we did not send, cannot be right.
-    return sorted(failed) if failed < set(range(1, page_count + 1)) else []
+    # A list naming pages we did not send cannot be right.
+    return sorted(failed) if failed <= set(range(1, page_count + 1)) else []
 
 
 def _field(body: dict, name: str) -> str:

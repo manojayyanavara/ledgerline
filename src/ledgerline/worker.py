@@ -107,6 +107,9 @@ class Worker:
     def _handle(self, task: Task) -> bool:
         wait = self._config.wait_delay
         try:
+            # Only a task whose workers keep dying gets here: _retry stops at the limit.
+            if task.attempts > self._config.max_attempts:
+                raise _GiveUp(self._crash_reason(task))
             self._process(task)
         except _Stopping:
             self._put_back(task, "worker is stopping", NOW)
@@ -136,6 +139,13 @@ class Worker:
             log.exception("unexpected error in task %s", task.id)
             self._retry(task, f"{type(error).__name__}: {error}")
         return True
+
+    def _crash_reason(self, task: Task) -> str:
+        reason = f"claimed {task.attempts} times without finishing"
+        attempt = attempts.find_open(self._conn, task)
+        if attempt and attempt.provider_job_id:
+            reason += f" (job {attempt.provider_job_id} may still have results)"
+        return reason
 
     def _put_back(self, task: Task, reason: str, delay: timedelta) -> None:
         """Return the task without using up one of its tries: it did nothing wrong."""
@@ -206,7 +216,7 @@ class Worker:
             raise _GiveUp("the request changed after it was first sent")
 
         limit = self._config.per_minute[request.path]
-        self._sleep(rate_limit.book_slot(self._conn, task.provider, request.path, limit))
+        self._sleep(task, rate_limit.book_slot(self._conn, task.provider, request.path, limit))
         queue.renew(self._conn, task, self._config.lease)
         try:
             job_id = self._client.submit(request, attempt.idempotency_key)
@@ -281,14 +291,25 @@ class Worker:
                 self._log(task, f"polling job {job_id}: {error}")
             if time.monotonic() > deadline:
                 raise _GiveUp(f"job {job_id} gave no result in time: {problem}")
-            self._sleep(pause)
+            self._sleep(task, pause)
             interval = min(interval * 1.5, self._config.poll_max)
 
     def _job_failed(self, task: Task, attempt: Attempt, status: JobStatus) -> None:
         reason = status.error or f"job {status.state}"
-        pages = status.pages_succeeded
-        if not status.retryable or task.attempts >= self._config.max_attempts:
-            raise _GiveUp(reason, pages)
+        if not status.retryable:
+            raise _GiveUp(reason, status.pages_succeeded)
+        self._try_new_job(task, attempt, reason, status.pages_succeeded)
+
+    def _try_new_job(
+        self,
+        task: Task,
+        attempt: Attempt,
+        reason: str,
+        pages: int,
+        raw_output_uri: str | None = None,
+    ) -> None:
+        if task.attempts >= self._config.max_attempts:
+            raise _GiveUp(f"gave up after {task.attempts} tries: {reason}", pages)
         # Close this attempt, so the next try is a new job with a new key.
         with self._conn.transaction():
             queue.release(self._conn, task, self._backoff(task))
@@ -298,6 +319,7 @@ class Worker:
                 "FAILED",
                 pages_billed=pages,
                 cost=pages * _price(task),
+                raw_output_uri=raw_output_uri,
                 error=reason,
             )
         self._log(task, f"job failed, will try a new one: {reason}")
@@ -306,6 +328,11 @@ class Worker:
         uri = self._store.save_raw_output(attempt.id, results)
         partial = status.state == "partially_completed"
         missing = sarvam.failed_pages(task.operation, results, _page_count(task)) if partial else []
+        if len(missing) == _page_count(task):
+            if not status.pages_succeeded:  # nothing to keep, so run the whole task again
+                self._try_new_job(task, attempt, "every page failed", 0, uri)
+                return
+            missing = []  # contradicts the page count, so the list cannot be trusted
         lost = partial and not missing  # pages failed, but the results do not say which
         reason = "some pages failed, but Sarvam did not say which" if lost else None
         pages = status.pages_succeeded or (0 if partial else _page_count(task))
@@ -331,9 +358,17 @@ class Worker:
 
     # --- helpers ---
 
-    def _sleep(self, seconds: float) -> None:
-        if self._stop.wait(max(seconds, 0)):
-            raise _Stopping
+    def _sleep(self, task: Task, seconds: float) -> None:
+        """Wait, renewing the lease often enough that a long wait cannot lose the task."""
+        deadline = time.monotonic() + seconds
+        step = self._config.lease.total_seconds() / 3
+        while True:
+            left = max(deadline - time.monotonic(), 0)
+            if self._stop.wait(min(left, step)):
+                raise _Stopping
+            if left <= step:
+                return
+            queue.renew(self._conn, task, self._config.lease)
 
     def _log(self, task: Task, message: str) -> None:
         log.info("document=%s task=%s worker=%s %s", task.document_id, task.id, self.id, message)
