@@ -1,0 +1,67 @@
+"""The JSON API. Routes only translate HTTP; the rules are in the service modules.
+
+It has no login, so only run it on your own machine.
+"""
+
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from typing import Annotated
+from uuid import UUID
+
+import psycopg
+from fastapi import Depends, FastAPI, Form, HTTPException, Response, UploadFile
+
+from ledgerline import documents
+from ledgerline.storage import ObjectStore
+
+
+def create_app(
+    conninfo: str, store: ObjectStore, *, chunk_pages: int = 20, max_upload_mb: int = 50
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        store.create_bucket()
+        yield
+
+    app = FastAPI(title="ledgerline", lifespan=lifespan)
+
+    def connection() -> Iterator[psycopg.Connection]:
+        with psycopg.connect(conninfo, autocommit=True) as conn:
+            yield conn
+
+    Database = Annotated[psycopg.Connection, Depends(connection)]
+
+    @app.post("/documents", status_code=201)
+    def upload(
+        file: UploadFile,
+        conn: Database,
+        response: Response,
+        operation: Annotated[str, Form()] = "extract_basic",
+        schema_version: Annotated[str, Form()] = "v1",
+    ) -> documents.Ingested:
+        limit = max_upload_mb * 1024 * 1024
+        content = file.file.read(limit + 1)
+        if len(content) > limit:
+            raise HTTPException(413, f"the file is larger than {max_upload_mb} MB")
+        try:
+            result = documents.ingest(
+                conn,
+                store,
+                content,
+                operation=operation,
+                schema_version=schema_version,
+                chunk_pages=chunk_pages,
+            )
+        except documents.InvalidUpload as error:
+            raise HTTPException(422, str(error)) from error
+        if not result.created:
+            response.status_code = 200
+        return result
+
+    @app.get("/documents/{document_id}")
+    def show(document_id: UUID, conn: Database) -> documents.DocumentSummary:
+        if document := documents.get(conn, document_id):
+            return document
+        raise HTTPException(404, "no such document")
+
+    return app

@@ -5,8 +5,10 @@ import sys
 import threading
 
 import psycopg
+import uvicorn
 
-from ledgerline.config import Settings, WorkerSettings
+from ledgerline.api import create_app
+from ledgerline.config import ApiSettings, Settings, StorageSettings, WorkerSettings
 from ledgerline.migrate import migrate
 from ledgerline.sarvam import AccountBlocked, SarvamClient
 from ledgerline.storage import ObjectStore
@@ -18,16 +20,38 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="apply pending database migrations")
     commands.add_parser("worker", help="process queued tasks; this spends Sarvam credits")
+    commands.add_parser("api", help="serve the upload API on this machine")
     args = parser.parse_args()
 
     if args.command == "migrate":
         applied = migrate(Settings().conninfo)
         if applied:
-           print("\n".join(f"applied {name}" for name in applied))
+            print("\n".join(f"applied {name}" for name in applied))
         else:
             print("database is up to date")
+    elif args.command == "api":
+        run_api(ApiSettings())
     else:
         run_workers(WorkerSettings())
+
+
+def object_store(settings: StorageSettings) -> ObjectStore:
+    return ObjectStore(
+        settings.s3_endpoint_url,
+        settings.minio_root_user,
+        settings.minio_root_password.get_secret_value(),
+        settings.s3_bucket,
+    )
+
+
+def run_api(settings: ApiSettings) -> None:
+    app = create_app(
+        settings.conninfo,
+        object_store(settings),
+        chunk_pages=settings.chunk_pages,
+        max_upload_mb=settings.max_upload_mb,
+    )
+    uvicorn.run(app, host="127.0.0.1", port=settings.api_port)  # no login, so local only
 
 
 def run_workers(settings: WorkerSettings) -> None:
@@ -39,12 +63,7 @@ def run_workers(settings: WorkerSettings) -> None:
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stop.set())
 
-    store = ObjectStore(
-        settings.s3_endpoint_url,
-        settings.minio_root_user,
-        settings.minio_root_password.get_secret_value(),
-        settings.s3_bucket,
-    )
+    store = object_store(settings)
     store.create_bucket()
     config = WorkerConfig(budget_cap=settings.budget_cap_credits, language=settings.sarvam_language)
     errors: list[Exception] = []

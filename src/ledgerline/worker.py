@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -37,7 +36,6 @@ from ledgerline.queue import Task
 from ledgerline.sarvam import JobRequest, JobStatus, SarvamClient
 from ledgerline.storage import ObjectStore
 
-SCHEMAS = Path(__file__).parent / "schemas"
 NOW = timedelta(0)
 
 log = logging.getLogger(__name__)
@@ -227,6 +225,10 @@ class Worker:
         with self._conn.transaction():
             queue.set_progress(self._conn, task, "SUBMITTED")
             attempts.mark_submitted(self._conn, attempt, job_id)
+            self._conn.execute(
+                "UPDATE document SET status = 'PROCESSING' WHERE id = %s AND status = 'RECEIVED'",
+                (task.document_id,),
+            )
         self._log(task, f"submitted as job {job_id}")
         return attempt, job_id
 
@@ -237,7 +239,7 @@ class Worker:
         ).fetchone()
         schema = None
         if sarvam.OPERATIONS[task.operation].needs_schema:
-            schema = (SCHEMAS / f"{doc_type}-{task.schema_version}.json").read_text()
+            schema = (sarvam.SCHEMAS / f"{doc_type}-{task.schema_version}.json").read_text()
         return JobRequest(
             operation=task.operation,
             filename=f"pages-{task.page_from}-{task.page_to}.pdf",

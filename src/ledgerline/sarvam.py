@@ -15,11 +15,13 @@ import hashlib
 import json
 from dataclasses import dataclass
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 BASE_URL = "https://api.sarvam.ai"
+SCHEMAS = Path(__file__).parent / "schemas"  # named <doc_type>-<version>.json
 FINISHED = {"completed", "partially_completed", "failed", "rejected"}
 
 
@@ -29,13 +31,14 @@ class Operation:
     mode: str | None
     needs_schema: bool
     price_per_page: Decimal  # credits (1 credit = 1 rupee, before GST), as of Dec 22, 2026
+    max_pages: int  # in one job
 
 
 # Our operation names, as stored in chunk_task.
 OPERATIONS = {
-    "parse": Operation("parse", None, False, Decimal("0.50")),
-    "extract_basic": Operation("extract", "basic", True, Decimal("1.00")),
-    "extract_advanced": Operation("extract", "advanced", True, Decimal("2.50")),
+    "parse": Operation("parse", None, False, Decimal("0.50"), 20),
+    "extract_basic": Operation("extract", "basic", True, Decimal("1.00"), 500),
+    "extract_advanced": Operation("extract", "advanced", True, Decimal("2.50"), 500),
 }
 
 
@@ -173,6 +176,10 @@ class SarvamClient:
         if body is None:
             raise TryAgain("BAD_RESPONSE", f"HTTP {response.status_code} without a JSON object")
         return response.content, body
+
+
+def schema_versions(doc_type: str) -> set[str]:
+    return {path.stem.removeprefix(f"{doc_type}-") for path in SCHEMAS.glob(f"{doc_type}-*.json")}
 
 
 def failed_pages(operation: str, results: bytes, page_count: int) -> list[int]:
