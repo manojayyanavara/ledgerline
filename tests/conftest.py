@@ -1,3 +1,6 @@
+import hashlib
+import io
+import os
 import uuid
 from collections.abc import Iterator
 
@@ -6,6 +9,7 @@ import pytest
 from fake_sarvam import FakeSarvam
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from pypdf import PdfWriter
 from testcontainers.community.minio import MinioContainer
 from testcontainers.community.postgres import PostgresContainer
 
@@ -79,3 +83,25 @@ def store() -> Iterator[ObjectStore]:
         )
         store.create_bucket()
         yield store
+
+
+@pytest.fixture
+def add_pdf(db, store):
+    """Store a PDF whose page N is 100 + N points wide, so tests can tell pages apart."""
+
+    def add(pages, content=None):
+        if content is None:
+            writer = PdfWriter()
+            for page in range(1, pages + 1):
+                writer.add_blank_page(width=100 + page, height=100)
+            output = io.BytesIO()
+            writer.write(output)
+            content = output.getvalue()
+        sha = hashlib.sha256(content + os.urandom(8)).hexdigest()
+        uri = store.put(f"documents/{sha}.pdf", content, "application/pdf")
+        return db.execute(
+            "INSERT INTO document (sha256, file_uri, page_count) VALUES (%s, %s, %s) RETURNING id",
+            (sha, uri, pages),
+        ).fetchone()[0]
+
+    return add

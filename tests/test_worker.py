@@ -1,10 +1,6 @@
-import hashlib
 import io
 import json
-import os
 import signal
-import subprocess
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,9 +12,9 @@ import psycopg
 import pytest
 from botocore.exceptions import EndpointConnectionError
 from fake_sarvam import API_KEY, FIXTURES, Failure, Fault, Partial
-from psycopg.conninfo import conninfo_to_dict
-from pypdf import PdfReader, PdfWriter
-from rows import add_task
+from processes import start_worker
+from pypdf import PdfReader
+from rows import add_task, document, has_work, paid, tasks
 
 from ledgerline import attempts, queue, rate_limit
 from ledgerline.sarvam import AccountBlocked, SarvamClient, TryAgain
@@ -48,42 +44,6 @@ def make_worker(db, client, store):
         return Worker(conn, client, store, WorkerConfig(**(FAST | config)), stop)
 
     return make
-
-
-@pytest.fixture
-def add_pdf(db, store):
-    """Store a PDF whose page N is 100 + N points wide, so tests can tell pages apart."""
-
-    def add(pages, content=None):
-        if content is None:
-            writer = PdfWriter()
-            for page in range(1, pages + 1):
-                writer.add_blank_page(width=100 + page, height=100)
-            output = io.BytesIO()
-            writer.write(output)
-            content = output.getvalue()
-        sha = hashlib.sha256(content + os.urandom(8)).hexdigest()
-        uri = store.put(f"documents/{sha}.pdf", content, "application/pdf")
-        return db.execute(
-            "INSERT INTO document (sha256, file_uri, page_count) VALUES (%s, %s, %s) RETURNING id",
-            (sha, uri, pages),
-        ).fetchone()[0]
-
-    return add
-
-
-def tasks(db):
-    return db.execute("SELECT status, attempts FROM chunk_task ORDER BY id").fetchall()
-
-
-def paid(db):
-    return db.execute(
-        "SELECT state, pages_billed, cost_credits FROM provider_attempt ORDER BY created_at"
-    ).fetchall()
-
-
-def document(db):
-    return db.execute("SELECT status, error FROM document").fetchone()
 
 
 def test_task_runs_from_queue_to_stored_result(db, sarvam, store, make_worker, add_pdf):
@@ -503,7 +463,7 @@ def test_many_workers_pay_once_per_page(database, db, sarvam, make_worker, add_p
     def work(_):
         with psycopg.connect(database, autocommit=True) as conn:
             worker = make_worker(conn=conn)
-            while db_has_work(conn):
+            while has_work(conn):
                 worker.run_once()
 
     with ThreadPoolExecutor(6) as pool:
@@ -514,48 +474,16 @@ def test_many_workers_pay_once_per_page(database, db, sarvam, make_worker, add_p
     assert sum(cost for _, _, cost in paid(db)) == sarvam.credits_charged == 30
 
 
-def db_has_work(conn):
-    return conn.execute(
-        "SELECT EXISTS (SELECT FROM chunk_task WHERE status NOT IN ('DONE', 'FAILED'))"
-    ).fetchone()[0]
-
-
 # --- the command ---
-
-
-def start_command(database, store, sarvam, cwd, api_key=API_KEY):
-    pg = conninfo_to_dict(database)
-    credentials = store._s3._request_signer._credentials
-    env = {
-        "PATH": os.environ["PATH"],
-        "POSTGRES_HOST": pg["host"],
-        "POSTGRES_PORT": str(pg["port"]),
-        "POSTGRES_USER": pg["user"],
-        "POSTGRES_DB": pg["dbname"],
-        "POSTGRES_PASSWORD": pg["password"],
-        "S3_ENDPOINT_URL": store._s3.meta.endpoint_url,
-        "MINIO_ROOT_USER": credentials.access_key,
-        "MINIO_ROOT_PASSWORD": credentials.secret_key,
-        "SARVAM_API_KEY": api_key,
-        "SARVAM_BASE_URL": sarvam.base_url,
-    }
-    # Run away from the project folder, so the real .env is never read.
-    return subprocess.Popen(
-        [sys.executable, "-c", "import ledgerline; ledgerline.main()", "worker"],
-        cwd=cwd,
-        env=env,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
 
 
 def test_worker_command_works_and_stops_cleanly(database, db, store, sarvam, add_pdf, tmp_path):
     add_task(db, add_pdf(1), 1, 1)
     sarvam.polls_until_done = 0
-    process = start_command(database, store, sarvam, tmp_path)
+    process = start_worker(database, store, sarvam, tmp_path)
     try:
         deadline = time.monotonic() + 20
-        while db_has_work(db) and process.poll() is None and time.monotonic() < deadline:
+        while has_work(db) and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.1)
         process.send_signal(signal.SIGTERM)
         _, output = process.communicate(timeout=10)
@@ -569,7 +497,7 @@ def test_worker_command_exits_when_the_account_is_blocked(
     database, db, store, sarvam, add_pdf, tmp_path
 ):
     add_task(db, add_pdf(1), 1, 1)
-    process = start_command(database, store, sarvam, tmp_path, api_key="wrong")
+    process = start_worker(database, store, sarvam, tmp_path, api_key="wrong")
     try:
         _, output = process.communicate(timeout=20)
     finally:
