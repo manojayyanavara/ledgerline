@@ -1,3 +1,17 @@
+# `docker compose up` starts the database and storage, for running the code yourself.
+# `docker compose --profile app up` also migrates and starts the API and the worker.
+x-app: &app
+  build: .
+  image: ledgerline
+  profiles: [app]
+
+x-app-env: &app-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+  S3_ENDPOINT_URL: http://minio:9000
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+
 services:
   postgres:
     image: postgres:16.16-alpine
@@ -20,6 +34,39 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: ["miniodata:/data"]
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *app
+    command: migrate
+    environment: *app-env
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *app
+    command: api
+    environment:
+      <<: *app-env
+      API_HOST: 0.0.0.0  # inside the container; the port below is local only
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      minio: {condition: service_healthy}
+  worker:  # spends Sarvam credits, up to the budget cap
+    <<: *app
+    command: worker
+    environment:
+      <<: *app-env
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      SARVAM_BASE_URL: ${SARVAM_BASE_URL:-https://api.sarvam.ai}
+      BUDGET_CAP_CREDITS: ${BUDGET_CAP_CREDITS:-100}
+    stop_grace_period: 70s  # lets a request to Sarvam finish
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      minio: {condition: service_healthy}
 volumes:
   pgdata:
   miniodata:

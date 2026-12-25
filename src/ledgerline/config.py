@@ -35,6 +35,7 @@ class StorageSettings(Settings):
 
 
 class ApiSettings(StorageSettings):
+    api_host: str = "127.0.0.1"  # there is no login, so do not expose it
     api_port: int = 8000
     chunk_pages: int = 20
     max_upload_mb: int = 50

@@ -51,7 +51,7 @@ def run_api(settings: ApiSettings) -> None:
         chunk_pages=settings.chunk_pages,
         max_upload_mb=settings.max_upload_mb,
     )
-    uvicorn.run(app, host="127.0.0.1", port=settings.api_port)  # no login, so local only
+    uvicorn.run(app, host=settings.api_host, port=settings.api_port)
 
 
 def run_workers(settings: WorkerSettings) -> None:
