@@ -33,7 +33,7 @@ class Chunk:
 _READY = """
     SELECT t.document_id, t.provider, t.operation, t.schema_version
     FROM chunk_task t JOIN document d ON d.id = t.document_id
-    WHERE d.status <> 'FAILED' AND NOT EXISTS (
+    WHERE d.status NOT IN ('FAILED', 'REJECTED') AND NOT EXISTS (
         SELECT FROM extraction_result r
         WHERE r.document_id = t.document_id AND r.provider = t.provider
           AND r.operation = t.operation AND r.schema_version = t.schema_version)
@@ -122,7 +122,7 @@ def _save(
         UPDATE document SET status = CASE WHEN EXISTS (
             SELECT FROM review_item WHERE document_id = %(id)s AND resolved_at IS NULL
         ) THEN 'NEEDS_REVIEW' ELSE 'ACCEPTED' END
-        WHERE id = %(id)s
+        WHERE id = %(id)s AND status <> 'REJECTED'
         """,
         {"id": document_id},
     )

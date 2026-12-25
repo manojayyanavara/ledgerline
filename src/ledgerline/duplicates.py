@@ -29,8 +29,8 @@ def check(
         SELECT r.document_id, r.result_json || coalesce(
             (SELECT jsonb_object_agg(i.field, i.resolved_value) FROM review_item i
              WHERE i.extraction_result_id = r.id AND i.resolved_value IS NOT NULL), '{}')
-        FROM extraction_result r
-        WHERE r.document_id <> %(document)s
+        FROM extraction_result r JOIN document d ON d.id = r.document_id
+        WHERE r.document_id <> %(document)s AND d.status <> 'REJECTED'
           AND (%(before)s::bigint IS NULL OR r.id < %(before)s)
         ORDER BY r.id
         """,

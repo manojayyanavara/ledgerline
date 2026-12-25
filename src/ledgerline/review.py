@@ -21,7 +21,7 @@ _ITEM_FIELD = re.compile(r"line_items\[(\d+)\]\.(\w+)")
 
 
 class NothingToReview(Exception):
-    pass
+    """The message is safe to show the reviewer."""
 
 
 class InvalidCorrection(ValueError):
@@ -141,6 +141,40 @@ def approve(
                 SELECT FROM review_item WHERE document_id = %(id)s AND resolved_at IS NULL)
             """,
             {"id": document_id},
+        )
+
+
+def reject(conn: Connection, document_id: UUID, reviewer: str, reason: str) -> None:
+    """Turn down a whole document that is waiting for review."""
+    if not reviewer.strip() or not reason.strip():
+        raise InvalidCorrection("give the reviewer's name and a reason")
+    with conn.transaction():
+        rejected = conn.execute(
+            """
+            UPDATE document SET status = 'REJECTED', rejected_by = %s, rejection_reason = %s
+            WHERE id = %s AND status = 'NEEDS_REVIEW'
+            """,
+            (reviewer, reason, document_id),
+        )
+        if not rejected.rowcount:
+            raise NothingToReview("only a document waiting for review can be rejected")
+        conn.execute(
+            """
+            UPDATE review_item SET resolved_by = %s, resolved_at = now()
+            WHERE document_id = %s AND resolved_at IS NULL
+            """,
+            (reviewer, document_id),
+        )
+        # Do not pay for work not yet started. A task with a job under way is left
+        # to finish, so that its cost is recorded.
+        conn.execute(
+            """
+            UPDATE chunk_task t SET status = 'FAILED'
+            WHERE document_id = %s AND status = 'PENDING' AND NOT EXISTS (
+                SELECT FROM provider_attempt a
+                WHERE a.chunk_task_id = t.id AND a.state IN ('SUBMITTING', 'SUBMITTED'))
+            """,
+            (document_id,),
         )
 
 

@@ -7,11 +7,11 @@ import psycopg
 import pytest
 from fake_sarvam import FIXTURES, VALID_GSTIN
 from fastapi.testclient import TestClient
-from rows import add_document, add_task, document
+from rows import add_document, add_task, document, tasks
 
-from ledgerline import review
+from ledgerline import duplicates, review
 from ledgerline.api import create_app
-from ledgerline.results import _save
+from ledgerline.results import _save, finish_ready
 from ledgerline.validate import Issue
 
 REAL = json.loads((FIXTURES / "extract-results.json").read_text())["result"] | {
@@ -150,3 +150,62 @@ def test_correction_that_makes_a_duplicate_is_refused(api, db):
 
     assert response.status_code == 422
     assert str(earlier) in response.json()["detail"]
+
+
+def reject(api, doc, reason="not an invoice"):
+    return api.post(f"/documents/{doc}/reject", json={"reviewer": "asha", "reason": reason})
+
+
+def test_rejected_document_leaves_the_queue(api, db, flagged):
+    response = reject(api, flagged)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["status"], body["rejected_by"], body["rejection_reason"]) == (
+        "REJECTED",
+        "asha",
+        "not an invoice",
+    )
+    assert body["results"][0]["open_reviews"] == []
+    assert api.get("/reviews").json() == []
+    assert approve(api, flagged).status_code == 409
+    assert reject(api, flagged).status_code == 409
+
+
+def test_rejection_needs_a_reason_and_a_document(api, db, flagged):
+    assert reject(api, flagged, reason="  ").status_code == 422
+    assert reject(api, uuid4()).status_code == 404
+    assert document(db)[0] == "NEEDS_REVIEW"
+
+
+def test_rejection_cancels_work_not_yet_started(api, db, store, flagged):
+    add_task(db, flagged, schema_version="v2")
+    reject(api, flagged)
+
+    # Both the fixture's task and the new one were still waiting.
+    assert {status for status, _ in tasks(db)} == {"FAILED"}
+    finish_ready(db, store)
+    assert document(db)[0] == "REJECTED"
+
+
+def test_rejected_file_is_not_queued_again(api, db, flagged):
+    content = (FIXTURES / "sample-invoice.pdf").read_bytes()
+    doc = api.post("/documents", files={"file": ("a.pdf", content)}).json()["document_id"]
+    db.execute("UPDATE document SET status = 'NEEDS_REVIEW' WHERE id = %s", (doc,))
+    reject(api, doc)
+
+    again = api.post(
+        "/documents",
+        files={"file": ("a.pdf", content)},
+        data={"operation": "extract_advanced"},
+    )
+
+    assert again.json()["tasks_added"] == 0
+
+
+def test_rejected_document_does_not_make_others_duplicates(api, db, flagged):
+    with db.transaction():
+        assert duplicates.check(db, uuid4(), WRONG)
+    reject(api, flagged)
+    with db.transaction():
+        assert duplicates.check(db, uuid4(), WRONG) == []

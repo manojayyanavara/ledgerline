@@ -24,6 +24,11 @@ class Approval(BaseModel):
     accept_anyway: bool = False
 
 
+class Rejection(BaseModel):
+    reviewer: str
+    reason: str
+
+
 def create_app(
     conninfo: str, store: ObjectStore, *, chunk_pages: int = 20, max_upload_mb: int = 50
 ) -> FastAPI:
@@ -92,6 +97,20 @@ def create_app(
             raise HTTPException(404, "no such document")
         try:
             review.approve(conn, document_id, **approval.model_dump())
+        except review.NothingToReview as error:
+            raise HTTPException(409, str(error)) from error
+        except review.InvalidCorrection as error:
+            raise HTTPException(422, str(error)) from error
+        return documents.get(conn, document_id)
+
+    @app.post("/documents/{document_id}/reject")
+    def reject(
+        document_id: UUID, rejection: Rejection, conn: Database
+    ) -> documents.DocumentSummary:
+        if documents.get(conn, document_id) is None:
+            raise HTTPException(404, "no such document")
+        try:
+            review.reject(conn, document_id, **rejection.model_dump())
         except review.NothingToReview as error:
             raise HTTPException(409, str(error)) from error
         except review.InvalidCorrection as error:

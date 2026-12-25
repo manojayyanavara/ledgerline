@@ -182,7 +182,8 @@ class Worker:
 
     def _fail_document(self, task: Task, reason: str) -> None:
         self._conn.execute(
-            "UPDATE document SET status = 'FAILED', error = %s WHERE id = %s",
+            "UPDATE document SET status = 'FAILED', error = %s "
+            "WHERE id = %s AND status <> 'REJECTED'",
             (f"pages {task.page_from}-{task.page_to}: {reason}", task.document_id),
         )
 

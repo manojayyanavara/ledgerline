@@ -62,10 +62,12 @@ def ingest(
         )
         created = inserted.rowcount == 1
         # Locked, so two uploads of one file cannot both plan it.
-        document_id = conn.execute(
-            "SELECT id FROM document WHERE sha256 = %s FOR UPDATE", (sha256,)
-        ).fetchone()[0]
-        added = _plan(conn, document_id, page_count, operation, schema_version, chunk_pages)
+        document_id, status = conn.execute(
+            "SELECT id, status FROM document WHERE sha256 = %s FOR UPDATE", (sha256,)
+        ).fetchone()
+        added = 0
+        if status != "REJECTED":  # a rejected file is not worth paying for again
+            added = _plan(conn, document_id, page_count, operation, schema_version, chunk_pages)
     return Ingested(document_id, created, added)
 
 
@@ -167,6 +169,8 @@ class DocumentSummary:
     id: UUID
     status: str
     error: str | None
+    rejected_by: str | None
+    rejection_reason: str | None
     page_count: int
     cost_credits: Decimal  # finished jobs only
     tasks: list[TaskSummary]
@@ -199,7 +203,11 @@ def file_of(conn: Connection, store: ObjectStore, document_id: UUID) -> bytes | 
 def get(conn: Connection, document_id: UUID) -> DocumentSummary | None:
     with conn.cursor(row_factory=dict_row) as cur:
         document = cur.execute(
-            "SELECT id, status, error, page_count FROM document WHERE id = %s", (document_id,)
+            """
+            SELECT id, status, error, rejected_by, rejection_reason, page_count
+            FROM document WHERE id = %s
+            """,
+            (document_id,),
         ).fetchone()
         if document is None:
             return None
