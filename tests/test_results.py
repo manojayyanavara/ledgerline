@@ -4,16 +4,17 @@ import json
 from datetime import date
 
 import pytest
-from fake_sarvam import FIXTURES, Partial
-from rows import add_task, document
+from fake_sarvam import FIXTURES, VALID_GSTIN, Partial
+from rows import add_document, add_task, document
 from test_worker import client, make_worker  # noqa: F401  (fixtures)
 
-from ledgerline import documents, results
+from ledgerline import documents, duplicates, results
 from ledgerline.results import Chunk, merge_fields
-from ledgerline.validate import check_invoice
+from ledgerline.validate import check_invoice, gstin_check_digit
 
 # A real response for the sample invoice.
 REAL = json.loads((FIXTURES / "extract-results.json").read_text())
+REAL["result"]["supplier_gstin"] = VALID_GSTIN
 TODAY = date(2026, 12, 25)
 
 
@@ -42,6 +43,7 @@ def test_real_invoice_passes():
     [
         ({"invoice_number": ""}, "invoice_number"),
         ({"supplier_gstin": "09ABCDE1234"}, "supplier_gstin"),
+        ({"supplier_gstin": "09ABCDE1234F1Z5"}, "supplier_gstin"),
         ({"invoice_date": "12/11/2026"}, "invoice_date"),
         ({"invoice_date": "2027-01-01"}, "invoice_date"),
         ({"taxable_value": 63000, "grand_total": 66195}, "taxable_value"),
@@ -152,3 +154,35 @@ def test_results_left_by_a_crash_are_combined_later(
 
     assert document(db) == ("ACCEPTED", None)
     assert saved(db) == ("PASSED", 1)
+
+
+def test_gstin_check_digit():
+    # A widely published example of a valid GSTIN.
+    assert gstin_check_digit("27AAPFU0939F1Z") == "V"
+    assert gstin_check_digit(VALID_GSTIN[:14]) == VALID_GSTIN[14]
+
+
+def arrive(db, number, **changes):
+    """A new document whose invoice has been read. Returns its status."""
+    doc = add_document(db, f"{number:064x}")
+    group = (doc, "sarvam", "extract_basic", "v1")
+    with db.transaction():
+        data = REAL["result"] | changes
+        results._save(db, group, data, {}, duplicates.check(db, doc, data))
+    return db.execute("SELECT status FROM document WHERE id = %s", (doc,)).fetchone()[0]
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ({}, "NEEDS_REVIEW"),
+        ({"invoice_number": "st/2026-27/0148 ", "supplier_name": "S. Traders"}, "NEEDS_REVIEW"),
+        ({"supplier_gstin": ""}, "NEEDS_REVIEW"),  # falls back to the name
+        ({"invoice_number": "ST/2026-27/0149"}, "ACCEPTED"),
+        ({"grand_total": 100}, "ACCEPTED"),
+        ({"supplier_gstin": "27AAPFU0939F1ZV"}, "ACCEPTED"),
+    ],
+)
+def test_duplicate_invoices_are_flagged(db, changes, status):
+    assert arrive(db, 1) == "ACCEPTED"
+    assert arrive(db, 2, **changes) == status

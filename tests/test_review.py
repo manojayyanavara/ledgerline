@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from fake_sarvam import FIXTURES
+from fake_sarvam import FIXTURES, VALID_GSTIN
 from fastapi.testclient import TestClient
 from rows import add_document, add_task, document
 
@@ -14,7 +14,9 @@ from ledgerline.api import create_app
 from ledgerline.results import _save
 from ledgerline.validate import Issue
 
-REAL = json.loads((FIXTURES / "extract-results.json").read_text())["result"]
+REAL = json.loads((FIXTURES / "extract-results.json").read_text())["result"] | {
+    "supplier_gstin": VALID_GSTIN
+}
 WRONG = REAL | {"grand_total": 68000}
 
 
@@ -133,3 +135,18 @@ def test_original_file_can_be_viewed(api):
 
     assert (response.headers["content-type"], response.content) == ("application/pdf", content)
     assert api.get(f"/documents/{uuid4()}/file").status_code == 404
+
+
+def test_correction_that_makes_a_duplicate_is_refused(api, db):
+    def arrive(sha, data, issues):
+        doc = add_document(db, sha * 64)
+        _save(db, (doc, "sarvam", "extract_basic", "v1"), data, {}, issues)
+        return doc
+
+    earlier = arrive("b", REAL | {"invoice_number": "ST/1"}, [])
+    later = arrive("c", WRONG, [Issue("grand_total", "does not add up")])
+    corrections = {"grand_total": 67095, "invoice_number": "ST/1"}
+    response = approve(api, later, corrections=corrections)
+
+    assert response.status_code == 422
+    assert str(earlier) in response.json()["detail"]

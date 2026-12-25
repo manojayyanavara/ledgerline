@@ -14,7 +14,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from ledgerline import sarvam, validate
+from ledgerline import duplicates, sarvam, validate
 from ledgerline.storage import ObjectStore
 from ledgerline.validate import AMOUNTS, Issue
 
@@ -90,6 +90,7 @@ def _finish(
         if sarvam.OPERATIONS[operation].needs_schema:
             result, confidence, issues = merge_fields(chunks)
             issues += validate.check_invoice(result, confidence, date.today())
+            issues += duplicates.check(conn, document_id, result)
         else:  # parsed text has no fields to check
             result, confidence, issues = merge_pages(chunks), {}, []
         _save(conn, group, result, confidence, issues)

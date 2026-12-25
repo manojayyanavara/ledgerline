@@ -7,8 +7,8 @@ from decimal import Decimal
 
 REQUIRED = ("supplier_name", "invoice_number", "invoice_date", "taxable_value", "grand_total")
 AMOUNTS = ("taxable_value", "cgst", "sgst", "igst", "grand_total")
-# The format only. The check digit is not verified.
 GSTIN = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
+BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 TOLERANCE = Decimal(1)  # rupees, as invoices round off
 MIN_CONFIDENCE = 0.7  # correct fields have scored 0.79 on real invoices
 
@@ -25,6 +25,8 @@ def check_invoice(result: dict, confidence: dict, today: date) -> list[Issue]:
     gstin = result.get("supplier_gstin")
     if gstin and not GSTIN.fullmatch(str(gstin)):
         issues.append(Issue("supplier_gstin", "is not a valid GSTIN"))
+    elif gstin and gstin_check_digit(gstin[:14]) != gstin[14]:
+        issues.append(Issue("supplier_gstin", "fails its check digit, so may be misread"))
 
     if text := result.get("invoice_date"):
         try:
@@ -52,6 +54,15 @@ def check_invoice(result: dict, confidence: dict, today: date) -> list[Issue]:
             if _doubtful(detail):
                 issues.append(Issue(f"line_items[{index}].{name}", "was read with low confidence"))
     return issues
+
+
+def gstin_check_digit(first_14: str) -> str:
+    """The 15th character that a GSTIN's first 14 call for."""
+    total = 0
+    for position, character in enumerate(first_14):
+        product = BASE36.index(character) * (1 + position % 2)
+        total += sum(divmod(product, 36))
+    return BASE36[-total % 36]
 
 
 def _check_sums(items: list[dict], amounts: dict[str, Decimal]) -> list[Issue]:

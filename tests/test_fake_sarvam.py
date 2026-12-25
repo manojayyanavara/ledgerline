@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from fake_sarvam import API_KEY, FIXTURES, Failure, Fault, Partial
+from fake_sarvam import API_KEY, FIXTURES, VALID_GSTIN, Failure, Fault, Partial
 from pypdf import PdfReader, PdfWriter
 from sarvamai import SarvamAI
 from sarvamai.environment import SarvamAIEnvironment
@@ -69,7 +69,9 @@ def test_extract_matches_captured_responses(client, sarvam):
 
     results = client.get(f"/{job_id}/results")
     assert results.headers["content-encoding"] == "gzip"
-    assert results.json() | {"job_id": None} == captured("extract-results.json") | {"job_id": None}
+    recorded = captured("extract-results.json")
+    recorded["result"]["supplier_gstin"] = VALID_GSTIN  # the one thing the fake changes
+    assert results.json() | {"job_id": None} == recorded | {"job_id": None}
     assert sarvam.credits_charged == Decimal("1.00")
 
 

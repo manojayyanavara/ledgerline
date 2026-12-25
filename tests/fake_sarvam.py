@@ -34,6 +34,8 @@ from starlette.datastructures import UploadFile
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sarvam"
 API_KEY = "fake-key"
+# The sample invoice's made-up GSTIN fails its check digit; this one passes.
+VALID_GSTIN = "09ABCDE1234F1ZY"
 TERMINAL = {"completed", "partially_completed", "failed"}
 
 
@@ -313,6 +315,7 @@ class FakeSarvam:
             "language": job.language,
         }
         if job.operation == "extract":
+            body["result"]["supplier_gstin"] = VALID_GSTIN
             document["failed_pages"] = list(job.failed_pages)
         else:
             template = document["pages"][0]

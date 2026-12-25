@@ -15,7 +15,7 @@ from psycopg import Connection
 from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
-from ledgerline import sarvam, validate
+from ledgerline import duplicates, sarvam, validate
 
 _ITEM_FIELD = re.compile(r"line_items\[(\d+)\]\.(\w+)")
 
@@ -91,6 +91,16 @@ def approve(
         corrected = apply(row["result_json"], corrections)
         # No confidence scores: a person has now looked.
         issues = validate.check_invoice(corrected, {}, date.today())
+        # A correction can turn an invoice into a copy of another. One that was already
+        # flagged as a copy is the reviewer's decision.
+        flagged = cur.execute(
+            """
+            SELECT FROM review_item WHERE extraction_result_id = %s AND reason LIKE 'same %%'
+            """,
+            (row["id"],),
+        ).fetchone()
+        if flagged is None:
+            issues += duplicates.check(conn, document_id, corrected, row["id"])
         if issues and not accept_anyway:
             problems = "; ".join(f"{issue.field} {issue.reason}" for issue in issues)
             raise InvalidCorrection(f"still failing: {problems}")
