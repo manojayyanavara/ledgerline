@@ -4,6 +4,17 @@ A self-hosted invoice pipeline on Sarvam Document AI. It splits PDFs into jobs, 
 pays for the same page twice, checks the extracted figures and queues doubtful
 invoices for a person to review.
 
+## Sarvam products used
+
+[Sarvam Document AI](https://docs.sarvam.ai), called over its REST API:
+
+- **Extract:** reads each invoice into structured fields, with a confidence score for each.
+  Basic mode is the default; advanced can be chosen at upload.
+- **Parse:** turns pages into text blocks, for uploads that ask for `parse`.
+
+Tried so far on a sample invoice in Hindi and English. The language is set to Hindi
+(`hi-IN`) by default.
+
 ## Run it
 
 You need Docker.
