@@ -70,6 +70,16 @@ def test_low_confidence_is_flagged():
     assert checked({}, confidence) == {"grand_total", "line_items[0].quantity"}
 
 
+def test_tax_that_is_not_on_the_invoice_is_not_doubtful():
+    unread = {"confidence": 0}
+    assert checked({"igst": None}, {"igst": unread}) == set()
+    # A tax that was printed but missed still shows up in the total.
+    assert "grand_total" in checked({"cgst": None, "sgst": None}, {"cgst": unread, "sgst": unread})
+    # Other empty fields are still doubtful, and so is a tax that was read badly.
+    assert checked({"supplier_gstin": ""}, {"supplier_gstin": unread}) == {"supplier_gstin"}
+    assert checked({}, {"cgst": {"confidence": 0.2}}) == {"cgst"}
+
+
 def part(first_page, **fields):
     body = copy.deepcopy(REAL)
     body["result"] |= fields

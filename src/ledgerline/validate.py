@@ -6,7 +6,8 @@ from datetime import date
 from decimal import Decimal
 
 REQUIRED = ("supplier_name", "invoice_number", "invoice_date", "taxable_value", "grand_total")
-AMOUNTS = ("taxable_value", "cgst", "sgst", "igst", "grand_total")
+TAXES = ("cgst", "sgst", "igst")
+AMOUNTS = ("taxable_value", *TAXES, "grand_total")
 GSTIN = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
 BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 TOLERANCE = Decimal(1)  # rupees, as invoices round off
@@ -47,7 +48,10 @@ def check_invoice(result: dict, confidence: dict, today: date) -> list[Issue]:
     issues += _check_sums(result.get("line_items") or [], amounts)
 
     for name, detail in confidence.items():
-        if name != "line_items" and _doubtful(detail):
+        # A tax that is not on the invoice comes back empty with no confidence. If it was
+        # there but missed, the total does not add up.
+        absent_tax = name in TAXES and result.get(name) in (None, "")
+        if name != "line_items" and not absent_tax and _doubtful(detail):
             issues.append(Issue(name, "was read with low confidence"))
     for index, item in enumerate(confidence.get("line_items", [])):
         for name, detail in item.items():
@@ -68,7 +72,7 @@ def gstin_check_digit(first_14: str) -> str:
 def _check_sums(items: list[dict], amounts: dict[str, Decimal]) -> list[Issue]:
     issues = []
     taxable, total = amounts.get("taxable_value"), amounts.get("grand_total")
-    cgst, sgst, igst = (amounts.get(name, Decimal(0)) for name in ("cgst", "sgst", "igst"))
+    cgst, sgst, igst = (amounts.get(name, Decimal(0)) for name in TAXES)
 
     lines = [_number(item.get("taxable_value")) for item in items]
     if not items:
